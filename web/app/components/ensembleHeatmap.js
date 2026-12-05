@@ -2,6 +2,7 @@ import { Box, Button, Flex, Text } from "@chakra-ui/react";
 import { useEffect, useRef } from "react";
 import HighchartsImport from "highcharts";
 import HighchartsHeatmap from "highcharts/modules/heatmap";
+import { displayRain, periodFromCumulative } from "../lib/ensembleScale";
 import { fmtRain, fmtWhen } from "./forecast";
 import { STATION_CHART_TIME } from "./stationTime";
 
@@ -32,14 +33,31 @@ const MODEL_NAMES = {
 // up as isolated "missing" cells mid-row when a column landed near 50 mm.
 export const HEATMAP_MAX_MM = 100;
 export const HEATMAP_DATA_CLASSES_MM = [
-  { from: 0, color: "#deebf7" },    // light blue
-  { from: 20, color: "#9ecae1" },
+  { from: 0, color: "#f7fbff" },    // finer bands at the low end for small totals
+  { from: 1, color: "#deebf7" },
+  { from: 2, color: "#c6dbef" },
+  { from: 5, color: "#9ecae1" },
+  { from: 10, color: "#6baed6" },
+  { from: 20, color: "#3182bd" },
   { from: 35, color: "#08519c" },   // darker blue up to 50
   { from: 50, color: "#fdae6b" },   // orange at/above 50 mm
   { from: 65, color: "#f16913" },
   { from: 80, color: "#de2d26" },   // reds
   { from: 92, color: "#a50f15" },
   { from: 100, color: "#7a0177" },  // purple at 100 mm and above
+];
+
+// 6-hourly (or other period) increments are much smaller than 10-day totals.
+export const HEATMAP_PERIOD_CLASSES_MM = [
+  { from: 0, color: "#f7fbff" },
+  { from: 0.2, color: "#deebf7" },
+  { from: 0.5, color: "#c6dbef" },
+  { from: 1, color: "#9ecae1" },
+  { from: 2, color: "#6baed6" },
+  { from: 5, color: "#3182bd" },
+  { from: 10, color: "#08519c" },
+  { from: 20, color: "#fdae6b" },
+  { from: 40, color: "#de2d26" },
 ];
 // Kept as an alias of the class edges so callers can still talk about "stops".
 export const HEATMAP_COLOR_STOPS_MM = HEATMAP_DATA_CLASSES_MM.map((c) => [c.from, c.color]);
@@ -48,20 +66,36 @@ const NULL_COLOR = "#d0d0d0";
 const NULL_TOOLTIP = "No data past this run's forecast horizon";
 
 function rainConv(unit) {
-  return (mm) => (mm == null ? null : (unit === "us" ? mm / 25.4 : mm));
+  return (mm) => displayRain(mm, unit);
 }
 
-function dataClasses(unit) {
+function formatClassEdge(mm, unit) {
+  if (unit === "us") {
+    const inches = mm / 25.4;
+    const dec = inches < 0.1 && inches !== 0 ? 3 : 2;
+    return inches.toFixed(dec).replace(/\.?0+$/, "") + " in";
+  }
+  const dec = mm < 1 && mm !== 0 ? 1 : 0;
+  const txt = dec ? mm.toFixed(1).replace(/\.0$/, "") : String(mm);
+  return txt + " mm";
+}
+
+function dataClasses(unit, classes) {
   const conv = rainConv(unit);
-  const n = HEATMAP_DATA_CLASSES_MM.length;
-  return HEATMAP_DATA_CLASSES_MM.map((c, i) => {
-    const next = HEATMAP_DATA_CLASSES_MM[i + 1];
+  const src = classes || HEATMAP_DATA_CLASSES_MM;
+  const n = src.length;
+  return src.map((c, i) => {
+    const next = src[i + 1];
     const from = conv(c.from);
     const to = next ? conv(next.from) : undefined;
-    const fmt = (mm) => (unit === "us" ? (mm / 25.4).toFixed(2).replace(/\.00$/, "") + " in" : String(mm) + " mm");
-    const name = i === n - 1 ? (fmt(c.from) + "+") : (fmt(c.from) + "–" + fmt(next.from));
+    const name = i === n - 1 ? (formatClassEdge(c.from, unit) + "+") : (formatClassEdge(c.from, unit) + "–" + formatClassEdge(next.from, unit));
     return { from, to, color: c.color, name };
   });
+}
+
+function rowsForAmount(rows, amount) {
+  if (amount !== "hourly") return rows;
+  return (rows || []).map((row) => ({ ...row, values: periodFromCumulative(row.values) }));
 }
 
 export function sliceHeatmap(heat, hours) {
@@ -122,7 +156,7 @@ function colLabel(c) {
   return c.label || "";
 }
 
-function heatmapOptions({ rows, cols, unit, title, titleColor, compact, yLabel, nullTooltip }) {
+function heatmapOptions({ rows, cols, unit, title, titleColor, compact, yLabel, nullTooltip, amount }) {
   if (!rows || !rows.length || !cols || !cols.length) return null;
   const conv = rainConv(unit);
   const data = [];
@@ -169,7 +203,7 @@ function heatmapOptions({ rows, cols, unit, title, titleColor, compact, yLabel, 
       y: 24,
     },
     colorAxis: {
-      dataClasses: dataClasses(unit),
+      dataClasses: dataClasses(unit, amount === "hourly" ? HEATMAP_PERIOD_CLASSES_MM : HEATMAP_DATA_CLASSES_MM),
     },
     xAxis: {
       categories: xCats,
@@ -206,9 +240,10 @@ function heatmapOptions({ rows, cols, unit, title, titleColor, compact, yLabel, 
             + "Valid " + (col.label || "") + "<br/>" + (nullTooltip || NULL_TOOLTIP);
         }
         const txt = fmtRain(unit, unit === "us" ? val * 25.4 : val, true);
+        const kind = amount === "hourly" ? "This period" : "Cumulative";
         return "<b>" + (yLabel ? yLabel(row) : (row.run_label || row.label || "")) + "</b><br/>"
           + "Valid " + (col.label || "") + "<br/>"
-          + "Cumulative: <b>" + (txt || "–") + "</b>";
+          + kind + ": <b>" + (txt || "–") + "</b>";
       },
     },
     plotOptions: { series: { animation: false, borderWidth: 0, colsize: 1, rowsize: 1 } },
@@ -277,8 +312,9 @@ export function EnsembleHeatmap({ heat, hours, unit, view, onView }) {
       <Text fontSize="xs" color="gray.600" mb="2">
         Cumulative rain from this hour, by operational model cycle (newest at the top) and 6-hourly
         valid time in Pacific Time. Grey cells are past a short cycle&apos;s forecast horizon (ECMWF 06z/18z
-        are about 6 days). The colour scale is fixed at 0–100 mm in discrete bands (clamped above 100 mm;
-        the same thresholds in inches in US units), not relative to the data or the model colour.
+        are about 6 days). The colour scale is fixed, with finer bands at small amounts, then up to
+        100 mm (clamped above that; the same thresholds in inches in US units), not relative to the
+        data or the model colour.
       </Text>
       {show.map((k) => (
         <Box key={k} mb="3" overflowX="auto">
@@ -308,7 +344,7 @@ function memberTitle(block, fetchedAt) {
     + (when ? " (init not published; fetched " + when + ")" : " (init not published)");
 }
 
-export function EnsembleMemberHeatmap({ heat, hours, unit, view, onView, fetchedAt }) {
+export function EnsembleMemberHeatmap({ heat, hours, unit, view, onView, fetchedAt, amount }) {
   const sliced = sliceHeatmap(heat, hours);
   const keys = ["gefs", "ecmwf"].filter((k) => {
     const b = sliced && sliced.models && sliced.models[k];
@@ -331,15 +367,17 @@ export function EnsembleMemberHeatmap({ heat, hours, unit, view, onView, fetched
       <Text fontSize="xs" color="gray.600" mb="2">
         One row per member of the latest ensemble run (GEFS control + 30, ECMWF ENS control + 50),
         sorted by each member&apos;s final cumulative total over the selected window, wettest at the top.
-        The control row is labelled in bold. Columns and the 0–100 mm colour scale match the run heatmap
-        above. Built from the ensemble payload already on the page — no extra upstream requests.
+        The control row is labelled in bold. Cumulative view uses the same 0–100 mm colour scale as the
+        run heatmap above, with finer bands for small amounts. Hourly view shows rain in each 6-hour
+        column (the heatmap&apos;s native step) on a tighter scale. Built from the ensemble payload already
+        on the page — no extra upstream requests.
       </Text>
       {show.map((k) => {
         const block = sliced.models[k];
-        const rows = sortRowsWettest(block.rows || []);
+        const rows = rowsForAmount(sortRowsWettest(block.rows || []), amount);
         return (
           <Box key={k} mb="3" overflowX="auto">
-            <ChartHost id={"ens-member-heat-" + k + "-" + hours}
+            <ChartHost id={"ens-member-heat-" + k + "-" + hours + "-" + (amount || "cumulative")}
               options={heatmapOptions({
                 rows,
                 cols: sliced.columns,
@@ -349,6 +387,7 @@ export function EnsembleMemberHeatmap({ heat, hours, unit, view, onView, fetched
                 compact: true,
                 yLabel: (r) => r.label,
                 nullTooltip: NULL_TOOLTIP,
+                amount,
               })} />
           </Box>
         );

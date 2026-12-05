@@ -123,3 +123,40 @@ def test_build_ensemble_degrades_when_a_model_is_down(monkeypatch):
     monkeypatch.setattr(openmeteo, "single_run", lambda *a, **k: None)
     out = build_ensemble(start)
     assert "gefs" in out["models"] and "ecmwf" not in out["models"]
+
+
+def test_negative_precip_is_clamped_and_hourly_increments_are_nonneg():
+    start = datetime(2026, 11, 17, 12, 0, tzinfo=TZ)
+    n = 240
+    control = [-0.4, 0.2, -0.1] + [0.0] * (n - 3)
+    wet = [-1.5] * 10 + [0.3] * (n - 10)
+    raw = _ens(start, n=n, control=control, members=[wet])
+    series = ens.member_series(raw["hourly"])
+    assert series["control"][:3] == [0.0, 0.2, 0.0]
+    assert all(v is None or v >= 0 for v in series["control"])
+    assert all(v is None or v >= 0 for v in series["m01"])
+
+    shaped = ens.shape_model("gefs", raw, None, start, start.isoformat())
+    acc = shaped["accumulation"]
+    assert acc["control"][0] == 0.0
+    assert acc["control"][1] == pytest.approx(0.2)
+    assert acc["control"][2] == pytest.approx(0.2)
+    assert all(v is None or v >= 0 for v in acc["control"])
+    assert all(v is None or v >= 0 for v in acc["mean"])
+    assert all(v is None or v >= 0 for v in acc["p10"])
+    assert all(v is None or v >= 0 for v in acc["p90"])
+    assert all(v is None or v >= 0 for v in acc["members"]["m01"])
+
+    hourly = acc["hourly"]
+    assert hourly["control"][:3] == [0.0, 0.2, 0.0]
+    assert hourly["members"]["m01"][0] == 0.0
+    assert hourly["members"]["m01"][10] == pytest.approx(0.3)
+    assert all(v is None or v >= 0 for v in hourly["control"])
+    assert all(v is None or v >= 0 for v in hourly["mean"])
+    assert all(v is None or v >= 0 for v in hourly["p10"])
+    assert all(v is None or v >= 0 for v in hourly["p90"])
+
+    for w in shaped["windows"].values():
+        for key in ("control", "mean", "min", "max", "p10", "p90"):
+            if w.get(key) is not None:
+                assert w[key] >= 0
