@@ -260,3 +260,20 @@ def test_member_heatmap_sorts_wettest_first_and_labels_control():
     assert "ecmwf" not in heat["models"]
     # first 6h column: 6 hours × rate
     assert rows[0]["values"][0] == pytest.approx(12.0)
+
+
+def test_negative_member_heatmap_values_are_clamped():
+    start = datetime(2026, 11, 17, 12, 0, tzinfo=TZ)
+    times = [(start + timedelta(hours=i)).strftime("%Y-%m-%dT%H:%M") for i in range(24)]
+    hourly = {
+        "time": times,
+        "precipitation": [-0.5, 0.5] + [0.0] * 22,
+        "precipitation_member01": [-2.0] * 24,
+    }
+    heat = R.member_heatmap({"gefs": {"hourly": hourly}}, start, hours=24)
+    rows = {r["id"]: r for r in heat["models"]["gefs"]["rows"]}
+    assert all(v is None or v >= 0 for v in rows["control"]["values"])
+    assert all(v is None or v >= 0 for v in rows["m01"]["values"])
+    # first 6h column: only the +0.5 mm hour counts (the -0.5 is clamped)
+    assert rows["control"]["values"][0] == pytest.approx(0.5)
+    assert rows["m01"]["values"][0] == pytest.approx(0.0)

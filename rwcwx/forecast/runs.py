@@ -8,7 +8,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Dict, List, Optional, Sequence, Tuple
 
 from rwcwx.config import TZ, TZ_NAME
-from rwcwx.forecast.ensemble import window_total
+from rwcwx.forecast.ensemble import window_total, _nonneg
 from rwcwx.forecast.meteogram import ms, parse_local
 from rwcwx.forecast import openmeteo
 
@@ -117,7 +117,7 @@ def _sum_window(times, values, start: datetime, end: datetime) -> Optional[float
     for t, v in zip(times or [], values or []):
         if t is None or v is None or t < start or t >= end:
             continue
-        total += float(v)
+        total += _nonneg(v)
         seen = True
     return round(total, 3) if seen else None
 
@@ -168,7 +168,7 @@ def slot_record(model_meta: dict, run_utc: datetime, data: Optional[dict],
         horizon_hours=horizon_h,
         totals={},
         times=[ms(t) for t in times],
-        precip=[None if v is None else float(v) for v in vals],
+        precip=[_nonneg(v) for v in vals],
     )
     for hours in windows:
         end = start + timedelta(hours=hours)

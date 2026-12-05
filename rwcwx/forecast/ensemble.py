@@ -26,6 +26,19 @@ MODELS = {
 }
 
 
+def _nonneg(v) -> Optional[float]:
+    """Precipitation (and other non-negative amounts) must never go below zero."""
+    if v is None:
+        return None
+    try:
+        x = float(v)
+    except (TypeError, ValueError):
+        return None
+    if x < 0:
+        return 0.0
+    return x
+
+
 def _times(hourly: dict) -> List[Optional[datetime]]:
     return [parse_local(t) for t in (hourly.get("time") or [])]
 
@@ -34,12 +47,12 @@ def member_series(hourly: dict) -> Dict[str, List[Optional[float]]]:
     """Map control + members to precipitation series aligned with hourly['time']."""
     out: Dict[str, List[Optional[float]]] = {}
     if "precipitation" in hourly:
-        out["control"] = list(hourly["precipitation"])
+        out["control"] = [_nonneg(v) for v in hourly["precipitation"]]
     for key, vals in hourly.items():
         if not key.startswith("precipitation_member"):
             continue
         tag = "m" + key[len("precipitation_member"):]
-        out[tag] = list(vals)
+        out[tag] = [_nonneg(v) for v in vals]
     return out
 
 
@@ -60,7 +73,7 @@ def window_total(times: Sequence[Optional[datetime]], values: Sequence[Optional[
     for t, v in zip(times or [], values or []):
         if t is None or t < start or t >= end or v is None:
             continue
-        by_hour[int(t.timestamp() // 3600)] = float(v)
+        by_hour[int(t.timestamp() // 3600)] = _nonneg(v)
     covered = len(by_hour)
     total = sum(by_hour.values())
     coverage = covered / expected
@@ -98,7 +111,7 @@ def _cumulative(values: Sequence[Optional[float]]) -> List[Optional[float]]:
             out.append(run if seen else None)
             continue
         seen = True
-        run += float(v)
+        run += _nonneg(v)
         out.append(round(run, 3))
     return out
 
@@ -110,7 +123,7 @@ def _aligned_window(times: Sequence[Optional[datetime]], values: Sequence[Option
         if t is None or t < start or t >= end:
             continue
         xs.append(ms(t))
-        ys.append(None if v is None else float(v))
+        ys.append(_nonneg(v))
     return xs, ys
 
 
@@ -138,9 +151,33 @@ def _accumulation(times, series: Dict[str, List[Optional[float]]], start, end) -
         mean.append(stats.get("mean"))
         p10.append(stats.get("p10"))
         p90.append(stats.get("p90"))
+    def _stats_at(rows, i):
+        pts = [rows[n][i] for n in names if rows[n][i] is not None]
+        if not pts:
+            return None, None, None
+        stats = percentiles(pts)
+        return stats.get("mean"), stats.get("p10"), stats.get("p90")
+
+    hourly_members = {}
+    for name, vals in series.items():
+        mx, my = _aligned_window(times, vals, start, end)
+        if mx != xs:
+            lookup = dict(zip(mx, my))
+            my = [lookup.get(x) for x in xs]
+        hourly_members[name] = [None if v is None else round(v, 3) for v in my]
+    h_mean, h_p10, h_p90 = [], [], []
+    for i in range(len(xs)):
+        m, lo, hi = _stats_at(hourly_members, i)
+        h_mean.append(m); h_p10.append(lo); h_p90.append(hi)
+    hourly = dict(
+        mean=h_mean, p10=h_p10, p90=h_p90,
+        control=hourly_members.get("control"),
+        members={k: v for k, v in hourly_members.items() if k != "control"},
+    )
     return dict(times=xs, mean=mean, p10=p10, p90=p90,
                 control=members.get("control"),
-                members={k: v for k, v in members.items() if k != "control"})
+                members={k: v for k, v in members.items() if k != "control"},
+                hourly=hourly)
 
 
 def totals_for_window(times, series: Dict[str, List[Optional[float]]],

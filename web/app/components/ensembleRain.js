@@ -4,6 +4,7 @@ import HighchartsImport from "highcharts";
 import HighchartsMore from "highcharts/highcharts-more";
 import useSWR from "swr";
 import { unitForObsType } from "../format";
+import { collectAxisValues, displayRain, periodFromCumulative, rainYAxis } from "../lib/ensembleScale";
 import { fetcher } from "./conf";
 import { UnitCtx } from "./Page";
 import { fmtRain, UpdateLine } from "./forecast";
@@ -19,7 +20,24 @@ if (typeof HC === "object" && typeof window !== "undefined" && HC.seriesTypes &&
 }
 
 function rainConv(unit) {
-  return (mm) => (mm == null ? null : (unit === "us" ? mm / 25.4 : mm));
+  return (mm) => displayRain(mm, unit);
+}
+
+function accForAmount(acc, amount) {
+  if (!acc || amount !== "hourly") return acc;
+  if (acc.hourly) return { ...acc, ...acc.hourly, times: acc.times };
+  const members = {};
+  Object.keys(acc.members || {}).forEach((k) => {
+    members[k] = periodFromCumulative(acc.members[k]);
+  });
+  return {
+    ...acc,
+    mean: periodFromCumulative(acc.mean),
+    p10: periodFromCumulative(acc.p10),
+    p90: periodFromCumulative(acc.p90),
+    control: periodFromCumulative(acc.control),
+    members,
+  };
 }
 
 export function useEnsemble() {
@@ -104,8 +122,9 @@ function bandAcc(acc, hours, conv) {
   return xs.map((t, i) => [t, conv((acc.p10 || [])[i]), conv((acc.p90 || [])[i])]);
 }
 
-function accumOptions(models, hours, unit) {
+function accumOptions(models, hours, unit, amount) {
   const conv = rainConv(unit);
+  const hourly = amount === "hourly";
   const rUnit = unitForObsType(unit, "rain");
   const dec = unit === "us" ? 2 : 1;
   const series = [];
@@ -115,23 +134,25 @@ function accumOptions(models, hours, unit) {
     const acc = model.accumulation;
     const col = modelColor(key);
     const short = key === "ecmwf" ? "ECMWF" : "GEFS";
-    Object.keys(acc.members || {}).slice(0, 50).forEach((name) => {
+    const view = accForAmount(acc, amount);
+    Object.keys(view.members || {}).slice(0, 50).forEach((name) => {
       series.push({
-        name: short + " " + name, type: "line", data: sortedUniquePoints(sliceAcc(acc, hours, conv, acc.members[name])),
+        name: short + " " + name, type: "line", data: sortedUniquePoints(sliceAcc(acc, hours, conv, view.members[name])),
         color: col.member, lineWidth: 1, enableMouseTracking: false, showInLegend: false, zIndex: 1,
       });
     });
     series.push({
-      name: short + " 10th–90th", type: "arearange", data: sortedUniquePoints(bandAcc(acc, hours, conv)),
+      name: short + " 10th–90th", type: "arearange",
+      data: sortedUniquePoints(bandAcc({ ...acc, p10: view.p10, p90: view.p90 }, hours, conv)),
       color: col.band, zIndex: 2, fillOpacity: 0.55, tooltip: { valueDecimals: dec, valueSuffix: " " + rUnit },
     });
     series.push({
-      name: short + " mean", type: "line", data: sortedUniquePoints(sliceAcc(acc, hours, conv, acc.mean)),
+      name: short + " mean", type: "line", data: sortedUniquePoints(sliceAcc(acc, hours, conv, view.mean)),
       color: col.main, lineWidth: 2.25, zIndex: 3, tooltip: { valueDecimals: dec, valueSuffix: " " + rUnit },
     });
     series.push({
       name: model.control_label || (short + " control"), type: "line",
-      data: sortedUniquePoints(sliceAcc(acc, hours, conv, acc.control)),
+      data: sortedUniquePoints(sliceAcc(acc, hours, conv, view.control)),
       color: col.main, lineWidth: 2, dashStyle: "ShortDash", zIndex: 4,
       tooltip: { valueDecimals: dec, valueSuffix: " " + rUnit },
     });
@@ -139,7 +160,7 @@ function accumOptions(models, hours, unit) {
   if (!series.length) return null;
   return {
     chart: { height: 340, backgroundColor: "#ffffff", marginLeft: 56, marginRight: 16, style: { fontFamily: "inherit" }, time: STATION_CHART_TIME },
-    title: { text: "Accumulated rain", align: "left", style: { fontSize: "0.9rem", fontWeight: "normal" } },
+    title: { text: hourly ? "Hourly rain" : "Accumulated rain", align: "left", style: { fontSize: "0.9rem", fontWeight: "normal" } },
     credits: { enabled: false },
     legend: { itemStyle: { fontSize: "0.75rem", fontWeight: "normal" } },
     xAxis: {
@@ -147,7 +168,15 @@ function accumOptions(models, hours, unit) {
       tickPositions: stationMidnightTicks((models[keys[0]] && models[keys[0]].accumulation && models[keys[0]].accumulation.times) || []),
       labels: { style: { fontSize: "0.72rem" }, formatter: function () { return stationAxisDay(this.value); } },
     },
-    yAxis: { title: { text: rUnit, style: { fontSize: "0.75rem" } }, min: 0, gridLineColor: "#eee", labels: { style: { fontSize: "0.72rem" } } },
+    // Axis follows the mean, control and 10th–90th band, plus a 1 mm soft max,
+    // so one wet outlier member does not flatten a mostly dry plume.
+    yAxis: {
+      title: { text: rUnit, style: { fontSize: "0.75rem" } },
+      gridLineColor: "#eee",
+      ...rainYAxis(unit, series
+        .filter((s) => s.type === "arearange" || (s.zIndex != null && s.zIndex >= 3))
+        .flatMap((s) => collectAxisValues(s.data))),
+    },
     tooltip: stationSharedTooltip(),
     plotOptions: { series: { animation: false, marker: { enabled: false } }, arearange: { lineWidth: 0 } },
     series,
@@ -209,7 +238,11 @@ function runsOptions(history, hours, unit) {
       gridLineWidth: 1, gridLineColor: "#eee",
       title: { text: "Model run (UTC)", style: { fontSize: "0.75rem" } },
     },
-    yAxis: { title: { text: rUnit, style: { fontSize: "0.75rem" } }, min: 0, gridLineColor: "#eee", labels: { style: { fontSize: "0.72rem" } } },
+    yAxis: {
+      title: { text: rUnit, style: { fontSize: "0.75rem" } },
+      gridLineColor: "#eee",
+      ...rainYAxis(unit, series.flatMap((s) => collectAxisValues(s.data))),
+    },
     tooltip: {
       shared: true,
       formatter: function () {
@@ -243,6 +276,7 @@ export function EnsembleRain() {
   const unit = useContext(UnitCtx);
   const { ens, error, loading } = useEnsemble();
   const [hours, setHours] = useState(120);
+  const [amount, setAmount] = useState("cumulative");
   const [heatView, setHeatView] = useState("both");
   const [memberView, setMemberView] = useState("both");
   const models = ens && ens.models ? ens.models : {};
@@ -269,6 +303,13 @@ export function EnsembleRain() {
               onClick={() => setHours(w.hours)}>{w.label}</Button>
           ))}
         </Flex>
+        <Flex className="ens-amount-toggle" mb="3" wrap="wrap" align="center" gridGap="2">
+          <Text fontSize="sm" fontWeight="semibold" mr="1">Rain</Text>
+          <Button size="sm" variant={amount === "cumulative" ? "solid" : "outline"} colorScheme="blue"
+            onClick={() => setAmount("cumulative")}>Cumulative</Button>
+          <Button size="sm" variant={amount === "hourly" ? "solid" : "outline"} colorScheme="blue"
+            onClick={() => setAmount("hourly")}>Hourly</Button>
+        </Flex>
         <UpdateLine fetchedAt={ens.fetched_at} stale={ens.stale} />
         <Grid templateColumns={{ base: "1fr", md: "1fr 1fr" }} gap={{ base: 4, md: 6 }} mb="4">
           {modelList.map((m) => (
@@ -281,7 +322,7 @@ export function EnsembleRain() {
           ))}
         </Grid>
         <Box bg="white" borderRadius="8px" p="3" overflowX="auto" mb="4">
-          <ChartHost id={"ens-acc-" + hours} options={accumOptions(models, hours, unit)} />
+          <ChartHost id={"ens-acc-" + hours + "-" + amount} options={accumOptions(models, hours, unit, amount)} />
         </Box>
         <Box bg="white" borderRadius="8px" p="3" overflowX="auto" mb="4">
           <ChartHost id={"ens-runs-" + hours} options={runsOpts} />
@@ -301,7 +342,7 @@ export function EnsembleRain() {
         {ens.member_heatmap && (
           <Box bg="white" borderRadius="8px" p="3" overflowX="auto">
             <EnsembleMemberHeatmap heat={ens.member_heatmap} hours={hours} unit={unit}
-              view={memberView} onView={setMemberView} fetchedAt={ens.fetched_at} />
+              view={memberView} onView={setMemberView} fetchedAt={ens.fetched_at} amount={amount} />
           </Box>
         )}
       </>}
