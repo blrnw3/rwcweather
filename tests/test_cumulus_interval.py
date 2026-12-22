@@ -74,10 +74,52 @@ class MonthlyLogTest(unittest.TestCase):
         gap = rows_in_window(by_t, after, before)
         self.assertEqual(gap[0]["t_local"], loc(2026, 11, 18, 22, 16))
         self.assertEqual(gap[0]["rain"], 2.96)
+        self.assertEqual(gap[0]["intemp"], 19.6)
+        self.assertEqual(gap[0]["inhumi"], 60)
         rains = {r["t_local"]: r["rain"] for r in gap}
         self.assertEqual(rains[loc(2026, 11, 18, 23, 59)], 3.11)
         self.assertEqual(rains[loc(2026, 11, 19, 0, 0)], 0.0)
         self.assertEqual(rains[loc(2026, 11, 19, 7, 0)], 0.64)
+
+    def test_real_mx_dec26_log_indoor_and_fields(self):
+        """Regression: Cumulus MX Dec26log.txt — intemp/inhumi are fields 12/13, not 22/23.
+
+        Field 22 is max solar (e.g. 101 at 08:38), which overflows obs.intemp if mis-mapped.
+        """
+        rows = parse_monthly_log(FIX / "Dec26log_sample.txt")
+        by_t = {r["t_local"]: r for r in rows}
+
+        r = by_t[loc(2026, 12, 21, 8, 38)]
+        self.assertEqual(r["temp"], 7.1)
+        self.assertEqual(r["humi"], 93)
+        self.assertEqual(r["wind"], 0)
+        self.assertEqual(r["gust"], 1)
+        self.assertEqual(r["wdir"], 161)
+        self.assertEqual(r["rain"], 0.26)
+        self.assertEqual(r["pres"], 1016.7)
+        self.assertEqual(r["intemp"], 16.3)
+        self.assertEqual(r["inhumi"], 56)
+        # Must not use solar field 22 (101) as intemp
+        params = as_obs_params(r)
+        self.assertEqual(params["intemp"], 16.3)
+        self.assertEqual(params["inhumi"], 56)
+
+        r15 = by_t[loc(2026, 12, 21, 15, 0)]
+        self.assertEqual(r15["intemp"], 17.6)
+        self.assertEqual(r15["inhumi"], 55)
+        self.assertEqual(r15["temp"], 9.9)
+        self.assertEqual(r15["gust"], 11)
+
+        r12 = by_t[loc(2026, 12, 22, 12, 0)]
+        self.assertEqual(r12["intemp"], 16.3)
+        self.assertEqual(r12["inhumi"], 53)
+        self.assertEqual(r12["temp"], 9.8)
+        self.assertEqual(r12["pres"], 1023.8)
+
+        night = by_t[loc(2026, 12, 1, 0, 0)]
+        self.assertEqual(night["intemp"], 19.9)
+        self.assertEqual(night["inhumi"], 66)
+        self.assertEqual(night["rain"], 0.0)
 
 
 if __name__ == "__main__":
