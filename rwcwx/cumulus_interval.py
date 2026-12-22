@@ -13,9 +13,10 @@ from the 5-second realtime file.
 from __future__ import annotations
 
 import json
+import os
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Dict, Iterable, List, Optional, Sequence, Tuple
+from typing import Dict, Iterable, List, Optional, Sequence, Tuple, Union
 
 from rwcwx.config import TZ
 
@@ -34,6 +35,17 @@ SERIES = {
 
 # Fields written to the obs table (same set as CumulusObs.as_obs_table_params, minus t_obs).
 OBS_FIELDS = ("temp", "humi", "wind", "gust", "wdir", "rain", "pres", "intemp", "inhumi")
+
+
+def as_path(p: Union[str, bytes, Path]) -> Path:
+    """Normalize CLI path options to Path.
+
+    On prod Python 3.8, Click can pass path options as bytes; pathlib.Path rejects
+    bytes (TypeError). Decode with os.fsdecode first.
+    """
+    if isinstance(p, bytes):
+        p = os.fsdecode(p)
+    return p if isinstance(p, Path) else Path(p)
 
 
 def chart_ms_to_local(ms: int) -> datetime:
@@ -59,6 +71,7 @@ def load_series(path: Path, key: str) -> List[Tuple[datetime, float]]:
 
 def load_interval_dir(json_dir: Path) -> Dict[datetime, dict]:
     """Merge all known series, keyed by station-local minute."""
+    json_dir = as_path(json_dir)
     by_t: Dict[datetime, dict] = {}
     for field, (filename, key) in SERIES.items():
         path = json_dir / filename
@@ -109,11 +122,16 @@ def as_obs_params(row: dict) -> dict:
 
 
 def parse_monthly_log(path: Path) -> List[dict]:
-    """Parse a Cumulus monthly log (e.g. Nov26log.txt): date,time,temp,hum,dew,wspeed,wgust,wdir,rate,raintoday,pres,…
+    """Parse a Cumulus monthly log (e.g. Dec26log.txt).
+
+    Standard log fields (0-based): date, time, temp, hum, dew, wspeed, wgust, wdir,
+    rate, raintoday, pres, raincounter, intemp, inhumi, …  (fields 22/23 are max solar
+    / sunshine hours — not indoor; those match realtime.txt indices, not this file).
 
     Times are station-local. This is the file to upload from the Cumulus PC data folder when the
     24-hour website charts no longer cover a gap.
     """
+    path = as_path(path)
     rows = []
     for line in path.read_text(errors="replace").splitlines():
         line = line.strip()
@@ -136,14 +154,15 @@ def parse_monthly_log(path: Path) -> List[dict]:
             }
         except (ValueError, IndexError):
             continue
-        if len(parts) > 22:
+        # Cumulus standard log: inside temp/humi are fields 12/13 (not 22/23).
+        if len(parts) > 12:
             try:
-                row["intemp"] = float(parts[22])
+                row["intemp"] = float(parts[12])
             except ValueError:
                 pass
-        if len(parts) > 23:
+        if len(parts) > 13:
             try:
-                row["inhumi"] = float(parts[23])
+                row["inhumi"] = float(parts[13])
             except ValueError:
                 pass
         rows.append(row)

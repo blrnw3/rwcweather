@@ -16,7 +16,6 @@ Typical sources, in order of preference:
 from __future__ import annotations
 
 import csv
-import os
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
@@ -29,7 +28,9 @@ from sqlalchemy.dialects.mysql import insert
 from rwcwx import logger
 from rwcwx.calc.avg_extreme import DaySummary, Rain, Temp
 from rwcwx.config import TZ
-from rwcwx.cumulus_interval import as_obs_params, load_interval_dir, parse_monthly_log, rows_in_window
+from rwcwx.cumulus_interval import (
+    as_obs_params, as_path, load_interval_dir, parse_monthly_log, rows_in_window,
+)
 from rwcwx.job.save_latest import CumulusObsImporter
 from rwcwx.models import db, m
 from rwcwx.wet.intensity import day_intensity
@@ -84,11 +85,10 @@ def _mm(inches) -> str:
 
 
 def _as_path(p) -> Path:
+    """CLI path option → Path; accepts str/bytes/Path (Python 3.8 Click may pass bytes)."""
     if p is None:
         raise click.ClickException("missing path")
-    if isinstance(p, bytes):
-        p = os.fsdecode(p)
-    return p if isinstance(p, Path) else Path(p)
+    return as_path(p)
 
 
 def load_source(json_dir: Optional[Path], monthly_log: Optional[Path], after: datetime, before: datetime) -> List[dict]:
@@ -345,7 +345,8 @@ def main(json_dir: Path, monthly_log: Optional[Path], after_s: str, before_s: st
         return
     if backup_dir is None:
         raise click.ClickException("--apply requires --backup-dir")
-    backup_rows(Path(backup_dir), after, before, days)
+    # Click/path_type can yield bytes on prod Python 3.8; Path(bytes) raises TypeError.
+    backup_rows(_as_path(backup_dir), after, before, days)
     n = apply_gap(params)
     logger.info("Upserted %s gap obs rows", n)
     for day in days:
