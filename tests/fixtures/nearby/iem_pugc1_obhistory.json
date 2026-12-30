@@ -1,0 +1,69 @@
+{
+  "schema": {"note": "trimmed fixture from IEM obhistory for PUGC1 on 2026-12-30"},
+  "data": [
+    {
+      "utc_valid": "2026-12-30T08:18Z",
+      "local_valid": "2026-12-30T00:18",
+      "tmpf": 57.0,
+      "phour": 0.0,
+      "p01i": 0.0,
+      "raw": "202612300822-KWOH-SXUS76-RRSSTO"
+    },
+    {
+      "utc_valid": "2026-12-30T09:18Z",
+      "local_valid": "2026-12-30T01:18",
+      "tmpf": 55.0,
+      "phour": 0.0,
+      "p01i": 0.0,
+      "raw": "202612300922-KWOH-SRUS30-RRSRSA"
+    },
+    {
+      "utc_valid": "2026-12-30T10:18Z",
+      "local_valid": "2026-12-30T02:18",
+      "tmpf": 55.0,
+      "phour": 0.0,
+      "p01i": 0.0,
+      "raw": "202612301022-KWOH-SXUS76-RRSSTO"
+    },
+    {
+      "utc_valid": "2026-12-30T11:18Z",
+      "local_valid": "2026-12-30T03:18",
+      "tmpf": 56.0,
+      "phour": 0.0,
+      "p01i": 0.0,
+      "raw": "202612301122-KWOH-SXUS76-RRSSTO"
+    },
+    {
+      "utc_valid": "2026-12-30T13:18Z",
+      "local_valid": "2026-12-30T05:18",
+      "tmpf": 58.0,
+      "phour": 0.0,
+      "p01i": 0.0,
+      "raw": "202612301322-KWOH-SXUS78-RRSMTR"
+    },
+    {
+      "utc_valid": "2026-12-30T14:18Z",
+      "local_valid": "2026-12-30T06:18",
+      "tmpf": 57.0,
+      "phour": 0.0,
+      "p01i": 0.0,
+      "raw": "202612301422-KWBC-SXUS72-RRSNMC"
+    },
+    {
+      "utc_valid": "2026-12-30T15:18Z",
+      "local_valid": "2026-12-30T07:18",
+      "tmpf": 57.0,
+      "phour": 0.01,
+      "p01i": 0.01,
+      "raw": "202612301522-KWBC-SXUS72-RRSNMC"
+    },
+    {
+      "utc_valid": "2026-12-30T16:18Z",
+      "local_valid": "2026-12-30T08:18",
+      "tmpf": 57.0,
+      "phour": 0.11,
+      "p01i": 0.11,
+      "raw": "202612301622-KWBC-SXUS72-RRSNMC"
+    }
+  ]
+}

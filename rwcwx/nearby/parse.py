@@ -4,8 +4,8 @@ Output units: temperatures in °C, rain in mm (the frontend converts to the visi
 """
 import math
 import re
-from datetime import datetime, time, timezone
-from typing import List, Optional
+from datetime import date, datetime, time, timezone
+from typing import List, Optional, Sequence
 
 RWC_LAT, RWC_LON = 37.470, -122.265
 RWC_ELEV_M = 125
@@ -101,18 +101,79 @@ def iem_temp_c(ob: Optional[dict]) -> Optional[float]:
     return f_to_c(_num((ob or {}).get("airtemp[F]")))
 
 
-def iem_rain_mm(ob: Optional[dict]) -> Optional[float]:
-    return in_to_mm(_num((ob or {}).get("precip_today[in]")))
+def iem_local_day(ob: Optional[dict], fallback: Optional[date] = None) -> Optional[date]:
+    """Station-local calendar day from an IEM last_ob (local_valid), else fallback."""
+    lv = (ob or {}).get("local_valid")
+    if isinstance(lv, str) and len(lv) >= 10:
+        try:
+            return date.fromisoformat(lv[:10])
+        except ValueError:
+            pass
+    return fallback
 
 
-def official(nws: Optional[dict], iem: Optional[dict]) -> Optional[dict]:
-    """Temperature prefers the NWS latest observation; today's rain prefers IEM (NWS latest rarely includes it)."""
+def iem_uses_phour_sum(network: Optional[str]) -> bool:
+    """Hourly RAWS/DCP networks: IEM precip_today often lags the latest phour reports."""
+    return bool(network) and network.endswith("_DCP")
+
+
+def _local_hour_key(ts: Optional[str]) -> Optional[str]:
+    """Bucket key YYYY-MM-DDTHH from an IEM local_valid / utc_valid stamp."""
+    if not isinstance(ts, str) or len(ts) < 13:
+        return None
+    # "2026-12-30T08:18" or "2026-12-30 08:18"
+    day, sep, rest = ts[:10], ts[10:11], ts[11:]
+    if sep not in ("T", " ") or len(rest) < 2:
+        return None
+    hour = rest[:2]
+    if not (day[4] == "-" and day[7] == "-" and hour.isdigit()):
+        return None
+    return f"{day}T{hour}"
+
+
+def iem_phour_sum_in(rows: Optional[Sequence[dict]]) -> Optional[float]:
+    """Sum one phour (inches) per local hour for a station-local day. Skips missing hours/nulls."""
+    if not rows:
+        return None
+    by_hour = {}
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        ph = _num(row.get("phour"))
+        if ph is None or ph < 0:
+            continue
+        key = _local_hour_key(row.get("local_valid")) or _local_hour_key(row.get("utc_valid"))
+        if key is None:
+            continue
+        by_hour[key] = ph      # last report in that hour wins (RAWS is typically one/hour)
+    if not by_hour:
+        return None
+    return round(sum(by_hour.values()), 4)
+
+
+def iem_rain_mm(ob: Optional[dict], history: Optional[Sequence[dict]] = None) -> Optional[float]:
+    """Today's rain from IEM: precip_today, optionally raised to a local-day sum of hourly phour."""
+    daily = _num((ob or {}).get("precip_today[in]"))
+    hourly = iem_phour_sum_in(history) if history is not None else None
+    candidates = [v for v in (daily, hourly) if v is not None]
+    if not candidates:
+        return None
+    return in_to_mm(max(candidates))
+
+
+def official(nws: Optional[dict], iem: Optional[dict],
+             history: Optional[Sequence[dict]] = None) -> Optional[dict]:
+    """Temperature prefers the NWS latest observation; today's rain prefers IEM (NWS latest rarely includes it).
+
+    For hourly RAWS/DCP, pass that station's local-day IEM obhistory as `history` so rain can use
+    max(precip_today, sum(phour)); ASOS and others leave history None and keep precip_today alone.
+    """
     temp = nws_temp_c(nws)
     temp_src = "nws" if temp is not None else None
     if temp is None:
         temp = iem_temp_c(iem)
         temp_src = "iem" if temp is not None else None
-    rain = iem_rain_mm(iem)
+    rain = iem_rain_mm(iem, history=history)
     rain_src = "iem" if rain is not None else None
     if rain is None:
         rain = nws_rain_mm(nws)
