@@ -21,6 +21,7 @@ TTL_FAILED = 2 * 60
 STALE_MAX = 3 * 3600
 
 IEM_CURRENT = "https://mesonet.agron.iastate.edu/json/current.py"
+IEM_OBHISTORY = "https://mesonet.agron.iastate.edu/api/1/obhistory.json"
 NWS_OBS = "https://api.weather.gov/stations/{id}/observations/latest"
 WL_STATION = "https://www.weatherlink.com/map/data/station/{id}"
 WL_EMBED = "https://www.weatherlink.com/embeddablePage/summaryData/{id}"
@@ -82,6 +83,19 @@ def iem_current(station_id: str, network: str) -> Optional[dict]:
             raise ValueError("iem shape")
         return ob
     return _safe("iem_" + network + "_" + station_id, TTL, fetch)
+
+
+def iem_obhistory(station_id: str, network: str, day) -> Optional[list]:
+    """IEM local-day observation history (list of hourly rows). Cached per station+day."""
+    day_s = day if isinstance(day, str) else day.isoformat()
+
+    def fetch():
+        data = get_json(f"{IEM_OBHISTORY}?station={station_id}&network={network}&date={day_s}")
+        rows = (data or {}).get("data")
+        if not isinstance(rows, list):
+            raise ValueError("iem history shape")
+        return rows
+    return _safe("iem_hist_" + network + "_" + station_id + "_" + day_s, TTL, fetch)
 
 
 def weatherlink(station_id: str) -> Optional[dict]:

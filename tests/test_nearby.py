@@ -22,6 +22,7 @@ NWS_SFO = load("nws_ksfo_latest.json")["properties"]
 NWS_PUG = load("nws_pugc1_latest.json")["properties"]
 IEM_SFO = load("iem_sfo_current.json")["last_ob"]
 IEM_PUG = load("iem_pugc1_current.json")["last_ob"]
+IEM_PUG_HIST = load("iem_pugc1_obhistory.json")["data"]
 WL_TUM = load("wl_tum_suden.json")
 WL_WO = load("wl_white_oaks.json")
 WL_JR = load("wl_jasper_ridge.json")
@@ -60,6 +61,45 @@ def test_pulgas_nws_temp_iem_rain():
     assert rec["temp_min_c"] == pytest.approx(10.56, abs=0.05)     # 51 °F
     assert rec["temp_max_c"] == pytest.approx(15.00, abs=0.05)     # 59 °F
     assert rec["hilo_source"] == "iem"
+
+
+def test_iem_phour_sum_skips_gaps_and_dedupes_hour():
+    assert parse.iem_phour_sum_in(IEM_PUG_HIST) == pytest.approx(0.12, abs=1e-6)
+    assert parse.iem_phour_sum_in(None) is None
+    assert parse.iem_phour_sum_in([]) is None
+    # Missing hour (no 04:18 in fixture) does not invent rain; null phour is skipped.
+    rows = [
+        {"local_valid": "2026-12-30T07:18", "phour": 0.01},
+        {"local_valid": "2026-12-30T08:18", "phour": None},
+        {"local_valid": "2026-12-30T08:18", "phour": 0.11},   # same hour: last wins
+        {"local_valid": "2026-12-30 09:18", "phour": 0.0},
+    ]
+    assert parse.iem_phour_sum_in(rows) == pytest.approx(0.12, abs=1e-6)
+
+
+def test_pulgas_rain_uses_max_of_precip_today_and_phour_sum():
+    # IEM precip_today lagged at 0.01 in while the 07:18+08:18 phours already total 0.12 in.
+    iem = dict(IEM_PUG)
+    iem["precip_today[in]"] = 0.01
+    iem["local_valid"] = "2026-12-30 08:18"
+    iem["utc_valid"] = "2026-12-30T16:18:00Z"
+    rec = parse.official(NWS_PUG, iem, history=IEM_PUG_HIST)
+    assert rec["rain_today_mm"] == pytest.approx(0.12 * 25.4, abs=0.01)  # 3.048 mm
+    assert rec["rain_source"] == "iem"
+    # Daily figure alone still works when history is not supplied (ASOS path).
+    assert parse.official(NWS_PUG, iem)["rain_today_mm"] == pytest.approx(0.25, abs=0.01)
+    # Prefer the larger of the two when precip_today is ahead of a partial hour sum.
+    assert parse.iem_rain_mm({"precip_today[in]": 0.15},
+                             history=[{"local_valid": "2026-12-30T08:18", "phour": 0.02}]) == \
+        pytest.approx(0.15 * 25.4, abs=0.01)
+
+
+def test_dcp_networks_use_phour_sum_asos_does_not():
+    assert parse.iem_uses_phour_sum("CA_DCP") is True
+    assert parse.iem_uses_phour_sum("CA_ASOS") is False
+    assert parse.iem_local_day({"local_valid": "2026-12-30 08:18"}) == date(2026, 12, 30)
+    assert parse.iem_local_day({"local_valid": "2026-12-30T08:18"}) == date(2026, 12, 30)
+    assert parse.iem_local_day({}, fallback=date(2026, 1, 2)) == date(2026, 1, 2)
 
 
 def test_official_falls_back_to_iem_when_nws_missing():
@@ -206,6 +246,7 @@ def test_fetch_failure_is_logged_without_response_text(monkeypatch, caplog):
     monkeypatch.setattr(fetch, "get_json", fail)
     assert fetch.nws_latest("KSFO") is None
     assert fetch.iem_current("SFO", "CA_ASOS") is None
+    assert fetch.iem_obhistory("PUGC1", "CA_DCP", date(2026, 12, 30)) is None
     assert fetch.weatherlink("abc") is None
     assert "secret-ish" not in caplog.text
     fetch.clear()
@@ -214,14 +255,21 @@ def test_fetch_failure_is_logged_without_response_text(monkeypatch, caplog):
 # ---------------------------------------------------------------- endpoint
 
 def _client(monkeypatch, nws_sfo=NWS_SFO, nws_pug=NWS_PUG, iem_sfo=IEM_SFO, iem_pug=IEM_PUG,
-            wl=None):
+            wl=None, iem_pug_hist=None):
     wl = wl or {"tum_suden": WL_TUM, "white_oaks": WL_WO, "jasper_ridge": WL_JR}
+    hist_calls = []
 
     def nws(sid):
         return {"KSFO": nws_sfo, "PUGC1": nws_pug}.get(sid)
 
     def iem(sid, net):
         return {"SFO": iem_sfo, "PUGC1": iem_pug}.get(sid)
+
+    def iem_hist(sid, net, day):
+        hist_calls.append((sid, net, str(day)))
+        if sid == "PUGC1":
+            return iem_pug_hist
+        return None
 
     def wlink(sid):
         for st in parse.STATIONS:
@@ -234,16 +282,20 @@ def _client(monkeypatch, nws_sfo=NWS_SFO, nws_pug=NWS_PUG, iem_sfo=IEM_SFO, iem_
 
     monkeypatch.setattr(fetch, "nws_latest", nws)
     monkeypatch.setattr(fetch, "iem_current", iem)
+    monkeypatch.setattr(fetch, "iem_obhistory", iem_hist)
     monkeypatch.setattr(fetch, "weatherlink", wlink)
     monkeypatch.setattr(fetch, "weatherlink_embed", wlembed)
     monkeypatch.setattr("rwcwx.nearby.store.samples_on_day", lambda day: {})
     app = Flask(__name__)
     app.add_url_rule("/api/nearby", view_func=nb_api.get_nearby)
-    return app.test_client()
+    client = app.test_client()
+    client.iem_hist_calls = hist_calls
+    return client
 
 
 def test_endpoint_ok(monkeypatch):
-    r = _client(monkeypatch).get("/api/nearby")
+    client = _client(monkeypatch)
+    r = client.get("/api/nearby")
     assert r.status_code == 200 and "max-age=120" in r.headers["Cache-Control"]
     res = r.get_json()["result"]
     ids = [s["id"] for s in res["stations"]]
@@ -256,6 +308,21 @@ def test_endpoint_ok(monkeypatch):
     assert by["jasper_ridge"]["temp_max_c"] == pytest.approx(24.44, abs=0.05)
     assert by["tum_suden"]["temp_min_c"] is None and by["white_oaks"]["temp_max_c"] is None
     assert res["origin"]["lat"] == parse.RWC_LAT
+    # DCP (Pulgas) requests obhistory; ASOS (SFO) does not.
+    assert any(c[0] == "PUGC1" and c[1] == "CA_DCP" for c in client.iem_hist_calls)
+    assert not any(c[0] == "SFO" for c in client.iem_hist_calls)
+
+
+def test_endpoint_pulgas_rain_from_phour_history(monkeypatch):
+    iem = dict(IEM_PUG)
+    iem["precip_today[in]"] = 0.01
+    iem["local_valid"] = "2026-12-30 08:18"
+    iem["utc_valid"] = "2026-12-30T16:18:00Z"
+    res = _client(monkeypatch, iem_pug=iem, iem_pug_hist=IEM_PUG_HIST).get(
+        "/api/nearby").get_json()["result"]
+    by = {s["id"]: s for s in res["stations"]}
+    assert by["pulgas"]["rain_today_mm"] == pytest.approx(3.048, abs=0.01)
+    assert by["sfo"]["rain_today_mm"] == 0          # unchanged ASOS precip_today path
 
 
 def test_endpoint_degrades_per_station(monkeypatch):

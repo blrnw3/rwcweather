@@ -10,10 +10,15 @@ def _now():
     return datetime.now(timezone.utc)
 
 
-def _obs_for(st: dict):
+def _obs_for(st: dict, now_utc=None):
     if st["kind"] == "official":
-        return parse.official(fetch.nws_latest(st["nws_id"]),
-                              fetch.iem_current(st["iem_id"], st["iem_network"]))
+        iem = fetch.iem_current(st["iem_id"], st["iem_network"])
+        history = None
+        if parse.iem_uses_phour_sum(st.get("iem_network")):
+            day = parse.iem_local_day(iem, fallback=local_today(now_utc or _now()))
+            if day is not None:
+                history = fetch.iem_obhistory(st["iem_id"], st["iem_network"], day)
+        return parse.official(fetch.nws_latest(st["nws_id"]), iem, history=history)
     if st["kind"] == "weatherlink":
         obs = parse.weatherlink(fetch.weatherlink(st["wl_id"]))
         if obs and st.get("wl_embed"):
@@ -43,7 +48,7 @@ def _fill_hilo_from_log(stations, day):
 
 def build(now_utc=None) -> dict:
     now_utc = now_utc or _now()
-    stations = [parse.station_record(st, _obs_for(st)) for st in parse.STATIONS]
+    stations = [parse.station_record(st, _obs_for(st, now_utc=now_utc)) for st in parse.STATIONS]
     _fill_hilo_from_log(stations, local_today(now_utc))
     return dict(origin=dict(lat=parse.RWC_LAT, lon=parse.RWC_LON, elev_m=parse.RWC_ELEV_M),
                 stations=stations)
